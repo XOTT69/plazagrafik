@@ -1,8 +1,8 @@
 import {
-  SOURCE_URL,choosePosts,validatedPeriods,format22,kyivDate,nextDate,
+  SOURCE_URL,choosePosts,validatedPeriods,formatPlazaSchedule,kyivDate,nextDate,
   scheduleFingerprint,scheduleFingerprintFromText
 } from './schedule22.js';
-import {parseForwardedGroup22} from './manual-forward.js';
+import {parseForwardedPlazaSchedule} from './manual-forward.js';
 import {personalAction,normalizedProfile} from './personal-bot.js';
 import {resolvedWebhookSecret,installOwnWebhook,inspectOwnWebhook,validateSetupKey,renderBrowserSetupPage,renderDtekSetupPage} from './webhook-setup.js';
 
@@ -40,7 +40,7 @@ async function telegramCall(env,method,data,fetchFn=fetch) {
  * A new confirmed timetable sends a new unpinned message, never edits a post.
  * Repeated cron runs or status/formatting-only changes produce no duplicates.
  *
- * Owner-forwarded 2.2 timetables can use the same dedup state as cron.
+ * Owner-forwarded 6.2 timetables can use the same dedup state as cron.
  * A manual version temporarily protects against the old cached automatic
  * snapshot until the official feed catches up or genuinely changes.
  */
@@ -62,7 +62,7 @@ export class Group22Publisher {
         return Response.json({status:'invalid'},{status:400});
       const days={};
       for(const date of payload.dates) {
-        const item=await this.ctx.storage.get('date:'+date);
+        const item=await this.ctx.storage.get('date:6.2:'+date);
         days[date]={
           status:item?.pending||item?.status==='pending'?'pending':
             item?.messageId?'published':'not-published',
@@ -73,7 +73,7 @@ export class Group22Publisher {
           pendingSince:item?.pending?.startedAt||null
         };
       }
-      return Response.json({lastCron:await this.ctx.storage.get('lastCron')||null,days});
+      return Response.json({lastCron:await this.ctx.storage.get('lastCron:6.2')||null,days});
     }
     if(route==='/cron-result' && request.method==='POST') {
       let payload;
@@ -88,7 +88,7 @@ export class Group22Publisher {
         })),
         error:payload.status==='error'?String(payload.error||'Unknown error').slice(0,180):null
       };
-      await this.ctx.storage.put('lastCron',summary);
+      await this.ctx.storage.put('lastCron:6.2',summary);
       return Response.json({status:'saved'});
     }
     if(route==='/profile' && request.method==='POST') {
@@ -108,7 +108,7 @@ export class Group22Publisher {
       let input;
       try{input=await request.json()}catch{return Response.json({status:'invalid'},{status:400})}
       if(!DAY.test(input?.date||''))return Response.json({status:'invalid'},{status:400});
-      const item=await this.ctx.storage.get('date:'+input.date);
+      const item=await this.ctx.storage.get('date:6.2:'+input.date);
       const pending=Boolean(item?.pending || item?.status==='pending');
       const manualHold=Boolean(item?.manualHold);
       const status=pending?'pending':
@@ -130,7 +130,7 @@ export class Group22Publisher {
     if(route==='/current' && request.method==='POST') {
       let input;try{input=await request.json();}catch{return Response.json({status:'invalid'},{status:400});}
       if(!DAY.test(input?.date||''))return Response.json({status:'invalid'},{status:400});
-      const item=await this.ctx.storage.get('date:'+input.date);
+      const item=await this.ctx.storage.get('date:6.2:'+input.date);
       let periods=null;
       if(item?.fingerprint) {
         try {
@@ -150,11 +150,12 @@ export class Group22Publisher {
         periods===null ||
         typeof payload.text!=='string'||!payload.text||
         payload.text.length>POST_MAX_LENGTH ||
-        !payload.text.includes('Підгрупа 2.2 відключення:')) {
+        !payload.text.includes('Підгрупа 6.2 відключення:')) {
         return Response.json({status:'invalid'}, {status:400});
       }
       const source=payload.source==='manual'?'manual':'auto';
-      const key='date:'+payload.date;
+      // Separate from archived 2.2 deliveries, including pending sends.
+      const key='date:6.2:'+payload.date;
       const fingerprint=scheduleFingerprint(payload.date,periods);
       const previous=await this.ctx.storage.get(key);
       // Timetable versions, NOT text changes, control the notification.
@@ -164,7 +165,7 @@ export class Group22Publisher {
       // Only the signed owner command can acknowledge a missing Telegram post.
       // Match the exact pending attempt before one owner-confirmed retry.
       // The confirmed source may now contain newer hours than that attempt.
-      // Cron and /sync22 never carry this recovery acknowledgment.
+      // Cron and /sync62 never carry this recovery acknowledgment.
       const recovery=payload.recovery;
       const recovering=recovery?.confirmedMissing===true;
       if(recovery!==undefined) {
@@ -223,7 +224,7 @@ export class Group22Publisher {
       // Render only after deduplication: prior successful publication decides
       // whether this is a new or updated schedule, and current Kyiv date
       // decides whether it is for tomorrow. Neither changes the fingerprint.
-      const postText=format22(payload.date,periods,{
+      const postText=formatPlazaSchedule(payload.date,periods,{
         today:kyivDate(this.clock()),updated:Boolean(previous?.messageId)
       });
       if(postText.length>POST_MAX_LENGTH)
@@ -282,7 +283,7 @@ export class Group22Publisher {
     const result=this.queue.then(task);
     this.queue=result.then(()=>{},()=>{});
     try {return await result;}
-    catch(error){console.error('Group 2.2 Telegram error:',error.message);
+    catch(error){console.error('Group 6.2 Telegram error:',error.message);
       return Response.json({status:'error',error:String(error.message)}, {status:502});
     }
   }
@@ -297,7 +298,7 @@ async function saveCronDiagnostics(stub,summary) {
       body:JSON.stringify(summary)
     });
   } catch(error) {
-    console.warn('2.2 diagnostic heartbeat unavailable: '+String(error?.message||error));
+    console.warn('6.2 diagnostic heartbeat unavailable: '+String(error?.message||error));
   }
 }
 
@@ -328,7 +329,7 @@ export async function checkDtekAndPublish(env,{fetchFn=fetch,now=new Date()}={})
         body:JSON.stringify(post)
       });
       const outcome=await res.json();
-      if(!res.ok)console.error('Group 2.2 post failed for '+post.date+': '+outcome.error);
+      if(!res.ok)console.error('Group 6.2 post failed for '+post.date+': '+outcome.error);
       results.push({date:post.date,...outcome});
     }
     // Track missing dates explicitly. No claim that a missing fact is a
@@ -454,13 +455,13 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
     return new Response('OK');
   }
   const isAdmin=!!env.ADMIN_TELEGRAM_ID&&userId===String(env.ADMIN_TELEGRAM_ID);
-  if(scope==='plaza' && isAdmin && /^\/(?:status22|sync22)(?:@\w+)?$/i.test(text.trim())) {
+  if(scope==='plaza' && isAdmin && /^\/(?:status(?:62|22)|sync(?:62|22))(?:@\w+)?$/i.test(text.trim())) {
     if(!env.SCHEDULE_STATE) {
       await tellOwner(env,chatId,'⚠️ У Cloudflare відсутня прив’язка SCHEDULE_STATE.');
       return new Response('OK');
     }
     const nowDate=kyivDate(now),tomorrow=nextDate(nowDate);
-    const isSync=/^\/sync22/i.test(text.trim());
+    const isSync=/^\/sync(?:62|22)/i.test(text.trim());
     const stub=publisherStub(env);
     let posts=[],feedError='';
     try {
@@ -472,7 +473,7 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
       if(!response.ok)throw Error('GitHub HTTP '+response.status);
       posts=choosePosts(await response.json(),now);
     }catch(e){feedError=String(e?.message||e)}
-    const rows=['🩺 <b>Автографік 2.2 — Плаза</b>',''];
+    const rows=['🩺 <b>Автографік 6.2 — Плаза</b>',''];
     rows.push('📡 Джерело ДТЕК: '+(feedError?'❌ '+feedError:'✅ доступне'));
     rows.push('📍 Куди надсилаємо: <code>'+
       String(env.CHANNEL_ID||'не налаштовано').replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</code>');
@@ -487,7 +488,7 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
       if(state.status==='pending')blockedDates.push(day);
       rows.push('');
       rows.push((day===nowDate?'📆 Сьогодні: ':'🌅 Завтра: ')+day);
-      rows.push('Графік 2.2: '+(post?
+      rows.push('Графік 6.2: '+(post?
         '✅ '+post.periods.map(([a,b])=>
           String(Math.floor(a/60)).padStart(2,'0')+':'+
           String(a%60).padStart(2,'0')+'–'+
@@ -519,11 +520,11 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
         if(outcome.error)rows.push('Помилка: '+String(outcome.error).replace(/&/g,'&amp;').replace(/</g,'&lt;'));
       }
     }
-    rows.push('\n🔄 /sync22 — звичайна перевірка на завтра без дублів.');
+    rows.push('\n🔄 /sync62 — звичайна перевірка на завтра без дублів.');
     for(const blocked of blockedDates) {
       rows.push('\n⚠️ Якщо графіка '+blocked+' НЕМАЄ в каналі, після перевірки використай:');
-      rows.push('<code>/recover22 '+blocked+'</code>');
-      rows.push('Це ручне відновлення; /sync22 не знімає pending.');
+      rows.push('<code>/recover62 '+blocked+'</code>');
+      rows.push('Це ручне відновлення; /sync62 не знімає pending.');
     }
     await tellOwner(env,chatId,rows.join('\n'));
     return new Response('OK');
@@ -531,13 +532,13 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
 
   // Recover a blocked pending send ONLY after the owner has checked
   // the destination channel and explicitly confirmed the post is absent.
-  const recoveryCommand=/^\/recover22(?:@\w+)?(?:\s+(\d{4}-\d{2}-\d{2})(?:\s+(CONFIRM))?)?$/i.exec(text.trim());
+  const recoveryCommand=/^\/recover(?:62|22)(?:@\w+)?(?:\s+(\d{4}-\d{2}-\d{2})(?:\s+(CONFIRM))?)?$/i.exec(text.trim());
   if(scope==='plaza'&&isAdmin&&recoveryCommand) {
     const date=recoveryCommand[1],confirmed=Boolean(recoveryCommand[2]);
     const allowed=[kyivDate(now),nextDate(kyivDate(now))];
     if(!date||!allowed.includes(date)) {
       await tellOwner(env,chatId,
-        '⚠️ Формат: <code>/recover22 РРРР-ММ-ДД</code>. Доступні лише сьогодні та завтра.');
+        '⚠️ Формат: <code>/recover62 РРРР-ММ-ДД</code>. Доступні лише сьогодні та завтра.');
       return new Response('OK');
     }
     if(!env.SCHEDULE_STATE) {
@@ -554,17 +555,17 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
     if(state.status!=='pending'||!state.startedAt) {
       await tellOwner(env,chatId,
         'ℹ️ Для '+date+' немає незавершеної публікації. Стан: <b>'+
-        String(state.status||'unknown')+'</b>. Перевір /status22.');
+        String(state.status||'unknown')+'</b>. Перевір /status62.');
       return new Response('OK');
     }
     if(!confirmed) {
       await tellOwner(env,chatId,
-        '⚠️ <b>Відновлення графіка 2.2 за '+date+'</b>\n\n'+
+        '⚠️ <b>Відновлення графіка 6.2 за '+date+'</b>\n\n'+
         'Спершу перевір канал <b>'+
         String(env.CHANNEL_ID||'Плаза').replace(/&/g,'&amp;').replace(/</g,'&lt;')+
         '</b>: повідомлення за цю дату справді НЕМАЄ.\n\n'+
         'Тільки після перевірки надішли:\n'+
-        '<code>/recover22 '+date+' CONFIRM</code>\n\n'+
+        '<code>/recover62 '+date+' CONFIRM</code>\n\n'+
         'Можливий дубль, якщо Telegram фактично прийняв старе повідомлення.');
       return new Response('OK');
     }
@@ -590,19 +591,19 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
     });
     const outcome=await sent.json();
     if(outcome.status==='published') {
-      await tellOwner(env,chatId,'✅ Відновлено публікацію 2.2 на '+date+
+      await tellOwner(env,chatId,'✅ Відновлено публікацію 6.2 на '+date+
         ' у '+String(env.CHANNEL_ID||'канал')+
         '. Telegram підтвердив повідомлення №'+outcome.messageId+'.');
     } else {
       const explanations={
-        'recovery-refused':'Незавершена спроба змінилася або минуло менше хвилини. Перевір /status22 і спробуй відновлення ще раз.',
+        'recovery-refused':'Незавершена спроба змінилася або минуло менше хвилини. Перевір /status62 і спробуй відновлення ще раз.',
         pending:'Telegram знову не підтвердив відправку; автоматичний повтор заблоковано.',
         unchanged:'Цей графік уже збережений як опублікований.',
         error:'Не вдалося підтвердити доставку. Перевір логи та канал.'
       };
       await tellOwner(env,chatId,'⚠️ Відновлення '+date+': <b>'+
         String(outcome.status||'error')+'</b>\n'+
-        (explanations[outcome.status]||'Перевір /status22 та канал.'));
+        (explanations[outcome.status]||'Перевір /status62 та канал.'));
     }
     return new Response('OK');
   }
@@ -617,13 +618,13 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({dates:[today,tomorrow]})
     });
-    if(!response.ok)throw new Error('Cannot read 2.2 sync diagnostics');
+    if(!response.ok)throw new Error('Cannot read 6.2 sync diagnostics');
     const info=await response.json();
     const statuses={
       published:'✅ Опубліковано',pending:'⚠️ Невизначена відправка',
       'not-published':'⏳ Ще не опубліковано'
     };
-    const lines=['🩺 <b>Автопублікація ДТЕК — підгрупа 2.2</b>',''];
+    const lines=['🩺 <b>Автопублікація ДТЕК — підгрупа 6.2</b>',''];
     if(info.lastCron?.checkedAt) {
       const dt=new Date(info.lastCron.checkedAt);
       const local=Number.isNaN(dt.getTime())?'невідомо':
@@ -653,9 +654,9 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
     await tellOwner(env,chatId,lines.join('\n'));
     return new Response('OK');
   }
-  // Preserve owner-forwarded 2.2 schedules before personal menu handling.
+  // Preserve owner-forwarded 6.2 schedules before personal menu handling.
   if(scope==='plaza'&&isAdmin){
-    const schedule=parseForwardedGroup22(text,now);
+    const schedule=parseForwardedPlazaSchedule(text,now);
     if(schedule){
       if(!env.SCHEDULE_STATE)throw new Error('SCHEDULE_STATE binding unavailable');
       const response=await publisherStub(env).fetch('https://state.internal/publish',{
@@ -664,11 +665,11 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
       });
       const result=await response.json();
       if(result.status==='published')
-        await tellOwner(env,chatId,'✅ Опублікував підгрупу 2.2 за '+schedule.date+
+        await tellOwner(env,chatId,'✅ Опублікував підгрупу 6.2 за '+schedule.date+
           ' у канал. Це новий допис №'+result.messageId+'.');
       else if(result.status==='unchanged')
         await tellOwner(env,chatId,
-          'ℹ️ Графік 2.2 за '+schedule.date+' не змінився. Повторно не публікую.');
+          'ℹ️ Графік 6.2 за '+schedule.date+' не змінився. Повторно не публікую.');
       else if(result.status==='awaiting-source-sync')
         await tellOwner(env,chatId,'ℹ️ Очікую оновлення автоматичного джерела.');
       else await tellOwner(env,chatId,
@@ -682,8 +683,8 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
   // Never publish arbitrary private messages; only owner can forward valid schedules.
   if(scope==='plaza'&&isAdmin&&text&&!text.startsWith('/'))
     await tellOwner(env,chatId,
-      '⚠️ Не знайшов підтверджений графік 2.2 на сьогодні або завтра. '+
-      'Перешли текст із датою, заголовком «Підгрупа 2.2 відключення:» і точними інтервалами.');
+      '⚠️ Не знайшов підтверджений графік 6.2 на сьогодні або завтра. '+
+      'Перешли текст із датою, заголовком «Підгрупа 6.2 відключення:» і точними інтервалами.');
   return new Response('OK');
 }
 
@@ -692,6 +693,10 @@ export default {
   // private admin chat, never a channel_post or a public group message.
   async fetch(request,env) {
     const pathname=new URL(request.url).pathname;
+    if(env.PREVIEW_MODE==='on') {
+      if(request.method==='GET'&&pathname==='/')return new Response('Plaza line 2 preview (6.2)');
+      return new Response('Preview is read-only',{status:404});
+    }
     if(pathname==='/setup' && request.method==='GET')
       return renderBrowserSetupPage();
     if(pathname==='/setup-dtek' && request.method==='GET')
@@ -745,8 +750,9 @@ export default {
     }
   },
   async scheduled(_event,env,ctx) {
+    if(env.PREVIEW_MODE==='on')return;
     ctx.waitUntil(checkDtekAndPublish(env).then(results=>{
-      console.log('Confirmed DTEK 2.2 cron:',JSON.stringify(results));
-    }).catch(error=>console.error('Group 2.2 cron failed:',error.message)));
+      console.log('Confirmed DTEK 6.2 cron:',JSON.stringify(results));
+    }).catch(error=>console.error('Group 6.2 cron failed:',error.message)));
   }
 };

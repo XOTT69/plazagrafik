@@ -8,10 +8,10 @@ const groups=Array.from({length:6},(_,i)=>[String(i+1)+'.1',String(i+1)+'.2']).f
 const time=new Date('2026-10-17T11:30:00Z'); // 14:30 in Kyiv
 const source={confirmedSchedules:{
   '2026-10-17':Object.fromEntries(groups.map(group=>[
-    group,group==='2.2'?[[0,60],[900,1140]]:group==='1.2'?[[420,540]]:[]
+    group,['2.2','6.2'].includes(group)?[[0,60],[900,1140]]:group==='1.2'?[[420,540]]:[]
   ])),
   '2026-10-18':Object.fromEntries(groups.map(group=>[
-    group,group==='2.2'?[[450,660]]:[]
+    group,['2.2','6.2'].includes(group)?[[450,660]]:[]
   ]))
 }};
 const mem=()=>{
@@ -23,11 +23,11 @@ const mockTelegram=async (_url,request)=>{
   assert.ok(sent.chat_id);
   return Response.json({ok:true,result:{message_id:33}});
 };
-test('Plaza starts with 2.2 and has usable reply keyboard without changing channels',()=>{
+test('Plaza starts with 6.2 and has usable reply keyboard without changing channels',()=>{
   const home=personalAction({scope:'plaza',text:'/start',now:time});
   assert.equal(home.handled,true);
   assert.match(home.text,/Плаза/);
-  assert.equal(home.profile.group,'2.2');
+  assert.equal(home.profile.group,'6.2');
   assert.ok(home.replyMarkup.keyboard.some(row=>row.some(b=>b.text==='💡 Сьогодні')));
   assert.equal(home.replyMarkup.keyboard.some(row=>row.some(b=>b.text==='🏠 Моя підгрупа')),false);
   assert.equal(personalAction({scope:'plaza',text:'random'}).handled,false);
@@ -94,7 +94,7 @@ test('publisher stores DTEK private preference separately from existing dates',a
   assert.equal((await (await call({scope:'dtek',userId:'1234',profile:{group:'5.2'}})).json()).profile.group,'5.2');
   assert.equal((await (await call({scope:'dtek',userId:'1234'})).json()).profile.group,'5.2');
   assert.equal((await (await call({scope:'plaza',userId:'1234'})).json()).profile,null);
-  assert.equal(store.data.has('date:2026-10-17'),false);
+  assert.equal(store.data.has('date:6.2:2026-10-17'),false);
   assert.equal((await call({scope:'dtek',userId:'-1'})).status,400);
 });
 test('unauthenticated DTEK private messages cannot trigger personal commands',async()=>{
@@ -131,7 +131,7 @@ test('a signed Plaza /start gets the private menu, no channel publication',async
   assert.equal(sent[0].chat_id,'1234');
   assert.match(sent[0].text,/Плаза/);
   assert.ok(sent[0].reply_markup?.keyboard?.length);
-  assert.equal(storage.data.has('date:2026-10-17'),false);
+  assert.equal(storage.data.has('date:6.2:2026-10-17'),false);
 });
 test('DTEK private /start sends via independent token without using Plaza channel',async()=>{
   const storage=mem(),sent=[];

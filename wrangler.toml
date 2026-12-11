@@ -21,3 +21,10 @@ class_name = "Group22Publisher"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Group22Publisher"]
+
+[previews.vars]
+PREVIEW_MODE = "on"
+
+[[previews.durable_objects.bindings]]
+name = "SCHEDULE_STATE"
+class_name = "Group22Publisher"
