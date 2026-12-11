@@ -45,13 +45,13 @@ export function humanDate(date) {
   return WEEKDAYS[weekday]+', '+String(d).padStart(2,'0')+'.'+
     String(m).padStart(2,'0')+'.'+y;
 }
-export function confirmedPlazaPeriods(state,date) {
+export function confirmedPlazaPeriods(state,date,group='6.2') {
   const daily=state?.confirmedSchedules?.[date];
   // The source only persists complete confirmed 12-group "fact" days.
   // Require the whole day to be present, not just a scraped 6.2 guess.
   if(!daily || Object.keys(daily).length!==12 ||
     !Array.from({length:6},(_,i)=>i+1).every(n=>Object.hasOwn(daily,n+'.1')&&Object.hasOwn(daily,n+'.2'))) return null;
-  return validatedPeriods(daily['6.2']);
+  return validatedPeriods(daily[group]);
 }
 export function emergencyWarning(status) {
   if(!status?.active) return '';
@@ -65,52 +65,61 @@ export function emergencyWarning(status) {
       'Погодинний графік на зазначених територіях не діє.':
       'Можливі відключення поза графіком.');
 }
-export function formatPlazaSchedule(date,periods,{today,updated=false,emergency=null}={}) {
-  // A relative heading describes when the message was originally published.
-  // The explicit calendar date stays visible; the fingerprint is based only
-  // on date and intervals, so midnight never creates another announcement.
+function outageDuration(minutes) {
+  const hours=Math.floor(minutes/60),remainder=minutes%60;
+  return [hours?hours+' год':'',remainder?remainder+' хв':''].filter(Boolean).join(' ')||'0 хв';
+}
+
+function lineBlock(label,periods) {
+  const lines=['<b>'+label+'</b>'];
+  if(periods===null)return [...lines,'⏳ Підтверджений графік ще очікується.'];
+  if(!periods.length)lines.push('✅ За графіком відключень немає.');
+  for(const [start,end] of periods)lines.push('❌ '+hhmm(start)+'–'+hhmm(end));
+  const total=periods.reduce((minutes,[start,end])=>minutes+end-start,0);
+  return [...lines,'⚫ <b>Без світла: '+outageDuration(total)+'</b>'];
+}
+
+export function formatPlazaSchedule(date,periods,{today,updated=false,line1Periods=null,changed=null}={}) {
   const tomorrow=today && date===nextDate(today);
   const heading=(updated?'Оновлений графік':'Графік')+
-    ' відключення світла'+(tomorrow?' на завтра':'');
+    ' відключень'+(tomorrow?' на завтра':'')+' · Покровська, 30Б';
   const icon=updated?'🔄':tomorrow?'📅':'💡';
-  const lines=[
-    icon+' <b>'+heading+'</b>',
-    '📆 <b>'+safe(humanDate(date))+'</b>',
-    '',
-    '📍 Лінія 2 · Покровська, 30Б',
-    '💡<b>Підгрупа 6.2 відключення:</b>'
-  ];
-  if(!periods.length) lines.push('✅ За графіком відключень немає.');
-  else {
-    for(const [start,end] of periods) {
-      const hours=((end-start)/60).toFixed(1);
-      lines.push('❌з '+hhmm(start)+' до '+hhmm(end)+' ('+hours+' год)');
-    }
-    const total=periods.reduce((v,[a,b])=>v+b-a,0)/60;
-    lines.push('⚫ <b>Разом без світла: '+total.toFixed(1)+' год</b>');
-  }
-  // This is a historical channel post, not a live status display:
-  // never stamp a time-sensitive emergency status that may later be lifted.
-  // The official DTEK account remains the source for emergency bulletins.
-  lines.push('', 'ℹ️ Під час екстрених відключень погодинний графік може не діяти.');
-  return lines.join('\n').trim();
+  const lines=[icon+' <b>'+heading+'</b>','📆 <b>'+humanDate(date)+'</b>'];
+  if(changed==='line1')lines.push('🔄 Змінилася лінія 1 (2.2).');
+  if(changed==='line2')lines.push('🔄 Змінилася лінія 2 (6.2).');
+  lines.push('',...lineBlock('Лінія 1 · група 2.2',line1Periods),
+    '',...lineBlock('Лінія 2 · група 6.2',periods),
+    '', 'ℹ️ Під час екстрених відключень погодинний графік може не діяти.');
+  return lines.join('\n');
 }
+
 export function choosePosts(state,now=new Date()) {
   const today=kyivDate(now);
   return [today,nextDate(today)].flatMap(date=>{
     const periods=confirmedPlazaPeriods(state,date);
-    if(!periods) return [];
-    return [{date,periods,text:formatPlazaSchedule(date,periods,{today})}];
+    const line1Periods=confirmedPlazaPeriods(state,date,'2.2');
+    if(periods===null||line1Periods===null)return [];
+    return [{date,periods,line1Periods,text:formatPlazaSchedule(date,periods,{today,line1Periods})}];
   });
 }
 
-
-/** Canonical version key: only a date or confirmed cutoff change creates a post. */
-export function scheduleFingerprint(date,periods) {
+/** Date and both sets of confirmed hours control posting. A missing second
+ * argument for line 1 keeps the old line 2 key compatible with manual holds. */
+export function scheduleFingerprint(date,periods,line1Periods) {
   const normalized=validatedPeriods(periods);
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||normalized===null)
+  const line1=Array.isArray(line1Periods)?validatedPeriods(line1Periods):line1Periods;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||normalized===null||
+    (line1Periods!=null&&(!Array.isArray(line1Periods)||line1===null)))
     throw new Error('Invalid confirmed schedule for fingerprint');
-  return JSON.stringify({date,periods:normalized});
+  return JSON.stringify({date,periods:normalized,line1Periods:line1});
+}
+
+export function scheduleFromFingerprint(value) {
+  try {
+    const parsed=JSON.parse(value);
+    const periods=validatedPeriods(parsed?.periods);
+    return periods===null?null:{periods,line1Periods:validatedPeriods(parsed.line1Periods)};
+  } catch {return null;}
 }
 
 /** Helps existing deployments migrate from text-based, edited message state. */

@@ -33,14 +33,12 @@ test('validates half-hour endpoints and refuses overlaps',()=>{
   assert.equal(validatedPeriods([[900,800]]),null);
   assert.equal(validatedPeriods([[0,60],[30,90]]),null);
 });
-test('formats Telegram-compatible 6.2 schedule and emergency caveat',()=>{
+test('formats Telegram-compatible two-line schedule and emergency caveat',()=>{
   const text=formatPlazaSchedule(DATE,[[0,60],[900,1140]],{
-    today:DATE,emergency:feed().emergency.status
+    today:DATE,line1Periods:[[180,210]],emergency:feed().emergency.status
   });
-  assert.match(text,/Підгрупа 6\.2 відключення:/);
-  assert.match(text,/❌з 00:00 до 01:00 \(1\.0 год\)/);
-  assert.match(text,/❌з 15:00 до 19:00 \(4\.0 год\)/);
-  assert.match(text,/Разом без світла: 5\.0 год/);
+  assert.match(text,/Лінія 1 · група 2\.2<\/b>\n❌ 03:00–03:30\n⚫ <b>Без світла: 30 хв/);
+  assert.match(text,/Лінія 2 · група 6\.2<\/b>\n❌ 00:00–01:00\n❌ 15:00–19:00\n⚫ <b>Без світла: 5 год/);
   assert.match(text,/Під час екстрених відключень/);
   assert.doesNotMatch(text,/Бучанський район/);
   assert.doesNotMatch(text,/Підгрупа 1\.2/);
@@ -52,8 +50,12 @@ test('timezone selects today and tomorrow only for confirmed days',()=>{
   const posts=choosePosts(feed(),now);
   assert.equal(posts.length,1);
   assert.equal(posts[0].date,DATE);
-  assert.match(posts[0].text,/Графік відключення світла/);
+  assert.match(posts[0].text,/Графік відключень/);
   assert.deepEqual(posts[0].periods,[[0,60],[900,1140]]);
+  assert.deepEqual(posts[0].line1Periods,[]);
+  const malformed=feed();
+  malformed.confirmedSchedules[DATE]['2.2']=[[0,17]];
+  assert.deepEqual(choosePosts(malformed,now),[]);
   assert.match(SOURCE_URL,/XOTT69\/dtek/);
 });
 test('private webhook without Telegram shared secret is rejected',async()=>{
@@ -88,10 +90,10 @@ test('new post on a real 6.2 change; identical data or text-only changes do noth
   const object=new Group22Publisher(state,{
     BOT_TOKEN:'fake',CHANNEL_ID:'-100123',TEST_FETCH:testFetch
   });
-  const post=async (periods,text)=>{
+  const post=async (periods,text,line1Periods=[])=>{
     const response=await object.fetch(new Request('https://state.internal/publish',{
       method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({date:DATE,periods,text})
+      body:JSON.stringify({date:DATE,periods,line1Periods,text})
     }));
     return response.json();
   };
@@ -102,32 +104,36 @@ test('new post on a real 6.2 change; identical data or text-only changes do noth
   assert.equal((await post(a,original+'  ')).status,'unchanged');
   assert.equal((await post(b,revised)).messageId,86);
   assert.equal((await post(b,revised)).status,'unchanged');
-  assert.deepEqual(calls.map(x=>x[0]),['sendMessage','sendMessage']);
-  assert.equal(state.storage.data.get('date:6.2:'+DATE).revision,2);
+  assert.match(calls[1][1].text,/Змінилася лінія 2 \(6\.2\)/);
+  assert.equal((await post(b,revised,[[360,540]])).messageId,87);
+  assert.equal((await post(b,revised,[[360,540]])).status,'unchanged');
+  assert.match(calls[2][1].text,/Змінилася лінія 1 \(2\.2\)/);
+  assert.match(calls[2][1].text,/❌ 06:00–09:00/);
+  assert.match(calls[2][1].text,/❌ 00:00–02:00/);
+  assert.deepEqual(calls.map(x=>x[0]),['sendMessage','sendMessage','sendMessage']);
+  assert.equal(state.storage.data.get('date:6.2:'+DATE).revision,3);
   assert.deepEqual(state.storage.data.get('date:'+DATE),legacy);
   assert.match(calls[0][1].text,/Лінія 2/);
 });
 
-test('existing edited-day record migrates without sending duplicate on deployment',async()=>{
+test('legacy single-line post is followed by exactly one combined timetable',async()=>{
   let calls=0;
   const data=storage(), periods=[[0,60]];
   await data.put('date:6.2:'+DATE,{
-    status:'published',messageId:99,text:formatPlazaSchedule(DATE,periods,{today:DATE})
+    status:'published',messageId:99,text:'Підгрупа 6.2 відключення:\n❌з 00:00 до 01:00'
   });
   const object=new Group22Publisher({storage:data},{
     BOT_TOKEN:'fake',CHANNEL_ID:'-100123',
     TEST_FETCH:async()=>{calls++;return reply({ok:true,result:{message_id:15}});}
   });
-  const response=await object.fetch(new Request('https://state.internal/publish',{
-    method:'POST',body:JSON.stringify({
-      date:DATE,periods,text:formatPlazaSchedule(DATE,periods,{today:DATE})
-    })
+  const publish=()=>object.fetch(new Request('https://state.internal/publish',{
+    method:'POST',body:JSON.stringify({date:DATE,periods,line1Periods:[]})
   }));
-  assert.equal((await response.json()).status,'unchanged');
-  assert.equal(calls,0);
-  assert.equal(data.data.get('date:6.2:'+DATE).fingerprint,scheduleFingerprint(DATE,periods));
-  assert.equal(scheduleFingerprintFromText(DATE,formatPlazaSchedule(DATE,periods,{today:DATE})),
-    scheduleFingerprint(DATE,periods));
+  assert.equal((await (await publish()).json()).status,'published');
+  assert.equal((await (await publish()).json()).status,'unchanged');
+  assert.equal(calls,1);
+  assert.equal(data.data.get('date:6.2:'+DATE).fingerprint,scheduleFingerprint(DATE,periods,[]));
+  assert.equal(scheduleFingerprintFromText(DATE,'❌з 00:00 до 01:00'),scheduleFingerprint(DATE,periods));
 });
 
 test('parallel cron calls do not send duplicates',async()=>{
@@ -138,7 +144,7 @@ test('parallel cron calls do not send duplicates',async()=>{
   });
   const message=formatPlazaSchedule(DATE,[[0,60]],{today:DATE});
   const send=()=>object.fetch(new Request('https://state.internal/publish',{
-    method:'POST',body:JSON.stringify({date:DATE,periods:[[0,60]],text:message})
+    method:'POST',body:JSON.stringify({date:DATE,periods:[[0,60]],line1Periods:[],text:message})
   }));
   const results=await Promise.all([send(),send(),send()]);
   assert.equal(sends,1);
@@ -153,7 +159,7 @@ test('network failure leaves pending state rather than risking a duplicate',asyn
   });
   const text=formatPlazaSchedule(DATE,[[0,60]],{today:DATE});
   const send=()=>object.fetch(new Request('https://state.internal/publish',{
-    method:'POST',body:JSON.stringify({date:DATE,periods:[[0,60]],text})
+    method:'POST',body:JSON.stringify({date:DATE,periods:[[0,60]],line1Periods:[],text})
   }));
   assert.equal((await (await send()).json()).status,'error');
   assert.equal((await (await send()).json()).status,'pending');
@@ -168,7 +174,7 @@ test('definite Telegram 403 is retried on a later run after permissions fixed',a
   });
   const text=formatPlazaSchedule(DATE,[[0,60]],{today:DATE});
   const send=()=>object.fetch(new Request('https://state.internal/publish',{
-    method:'POST',body:JSON.stringify({date:DATE,periods:[[0,60]],text})
+    method:'POST',body:JSON.stringify({date:DATE,periods:[[0,60]],line1Periods:[],text})
   }));
   assert.equal((await (await send()).json()).status,'error');
   assert.equal((await (await send()).json()).status,'published');
@@ -207,7 +213,7 @@ test('cron reads confirmed feed and passes it to persistent publisher',async()=>
 
 test('admin can forward a real dated 12-group message; parses only 6.2',()=>{
   const text=[
-    '💡Оновлений графік відключення світла на сьогодні.',
+    '💡Оновлений графік відключень на сьогодні.',
     '📆Субота, 17.10.2026',
     '💡Підгрупа 1.2 відключення:',
     '❌з 06:00 до 08:30 (2.5 год)',
@@ -222,7 +228,7 @@ test('admin can forward a real dated 12-group message; parses only 6.2',()=>{
   const post=parseForwardedPlazaSchedule(text,new Date('2026-10-17T07:00:00Z'));
   assert.equal(post.date,DATE);
   assert.deepEqual(post.periods,[[0,60],[900,1140]]);
-  assert.match(post.text,/Підгрупа 6\.2 відключення/);
+  assert.match(post.text,/Лінія 2 · група 6\.2/);
   assert.doesNotMatch(post.text,/06:00 до 08:30/);
   assert.equal(post.source,'manual');
 });
@@ -294,7 +300,7 @@ test('manual early update does not bounce back to cached older automatic schedul
   const publish=async(periods,source)=>{
     const res=await object.fetch(new Request('https://state.internal/publish',{
       method:'POST',body:JSON.stringify({
-        date:DATE,periods,source,text:formatPlazaSchedule(DATE,periods,{today:DATE})
+        date:DATE,periods,line1Periods:[],source,text:formatPlazaSchedule(DATE,periods,{today:DATE})
       })
     }));
     return (await res.json()).status;
@@ -317,13 +323,13 @@ test('manual first, unknown old auto snapshot never triggers a wrong duplicate',
   });
   const p=async(periods,source)=>{
     const res=await object.fetch(new Request('https://state.internal/publish',{
-      method:'POST',body:JSON.stringify({date:DATE,periods,source,
+      method:'POST',body:JSON.stringify({date:DATE,periods,line1Periods:[],source,
         text:formatPlazaSchedule(DATE,periods,{today:DATE})})
     }));
     return (await res.json()).status;
   };
   assert.equal(await p([[0,120]],'manual'),'published');
-  assert.equal(await p([[0,60]],'auto'),'awaiting-source-sync');
+  assert.equal(await p([[0,60]],'auto'),'published'); // line 1 is now confirmed
   assert.equal(await p([[0,60]],'auto'),'awaiting-source-sync');
   assert.equal(await p([[0,120]],'auto'),'unchanged');
 });
@@ -332,10 +338,10 @@ test('formats distinct initial/updated headlines for today and tomorrow',()=>{
   const today='2026-10-17',tomorrow='2026-10-18';
   const periods=[[900,1140]];
   const header=(date,updated)=>formatPlazaSchedule(date,periods,{today,updated}).split('\n')[0];
-  assert.equal(header(today,false),'💡 <b>Графік відключення світла</b>');
-  assert.equal(header(today,true),'🔄 <b>Оновлений графік відключення світла</b>');
-  assert.equal(header(tomorrow,false),'📅 <b>Графік відключення світла на завтра</b>');
-  assert.equal(header(tomorrow,true),'🔄 <b>Оновлений графік відключення світла на завтра</b>');
+  assert.equal(header(today,false),'💡 <b>Графік відключень · Покровська, 30Б</b>');
+  assert.equal(header(today,true),'🔄 <b>Оновлений графік відключень · Покровська, 30Б</b>');
+  assert.equal(header(tomorrow,false),'📅 <b>Графік відключень на завтра · Покровська, 30Б</b>');
+  assert.equal(header(tomorrow,true),'🔄 <b>Оновлений графік відключень на завтра · Покровська, 30Б</b>');
   assert.match(formatPlazaSchedule(tomorrow,periods,{today}),/Неділя, 18\.10\.2026/);
 });
 
@@ -352,7 +358,7 @@ test('today: first schedule, later change and unchanged hours get the correct ti
   const post=async (periods,source='auto')=>{
     const resp=await object.fetch(new Request('https://state.internal/publish',{
       method:'POST',body:JSON.stringify({
-        date:today,periods,source,
+        date:today,periods,line1Periods:[],source,
         text:formatPlazaSchedule(today,periods,{today})
       })
     }));
@@ -360,10 +366,10 @@ test('today: first schedule, later change and unchanged hours get the correct ti
   };
   const a=[[0,60],[900,1140]],b=[[0,60],[900,1200]];
   assert.equal(await post(a),'published');
-  assert.match(calls[0].text,/^💡 <b>Графік відключення світла<\/b>/);
+  assert.match(calls[0].text,/^💡 <b>Графік відключень · Покровська, 30Б<\/b>/);
   assert.equal(await post(a),'unchanged');
   assert.equal(await post(b),'published');
-  assert.match(calls[1].text,/^🔄 <b>Оновлений графік відключення світла<\/b>/);
+  assert.match(calls[1].text,/^🔄 <b>Оновлений графік відключень · Покровська, 30Б<\/b>/);
   assert.equal(await post(b),'unchanged');
   assert.equal(await post(b,'manual'),'unchanged');
   assert.equal(calls.length,2);
@@ -383,24 +389,24 @@ test('tomorrow: revisions say tomorrow; day rollover alone never reposts',async(
   const post=async (periods,source='auto')=>{
     const resp=await object.fetch(new Request('https://state.internal/publish',{
       method:'POST',body:JSON.stringify({
-        date,periods,source,text:formatPlazaSchedule(date,periods,{today:'2026-10-17'})
+        date,periods,line1Periods:[],source,text:formatPlazaSchedule(date,periods,{today:'2026-10-17'})
       })
     }));
     return (await resp.json()).status;
   };
   const a=[[360,510]],b=[[360,540]],c=[[390,540]];
   assert.equal(await post(a),'published');
-  assert.match(calls[0].text,/^📅 <b>Графік відключення світла на завтра<\/b>/);
+  assert.match(calls[0].text,/^📅 <b>Графік відключень на завтра · Покровська, 30Б<\/b>/);
   assert.equal(await post(a),'unchanged');
   assert.equal(await post(b),'published');
-  assert.match(calls[1].text,/^🔄 <b>Оновлений графік відключення світла на завтра<\/b>/);
+  assert.match(calls[1].text,/^🔄 <b>Оновлений графік відключень на завтра · Покровська, 30Б<\/b>/);
   assert.equal(await post(b,'manual'),'unchanged');
   // 22:30 UTC is 01:30 the next day in Kyiv.
   now=new Date('2026-10-17T22:30:00Z');
   assert.equal(await post(b),'unchanged');
   assert.equal(calls.length,2);
   assert.equal(await post(c),'published');
-  assert.match(calls[2].text,/^🔄 <b>Оновлений графік відключення світла<\/b>/);
+  assert.match(calls[2].text,/^🔄 <b>Оновлений графік відключень · Покровська, 30Б<\/b>/);
   assert.doesNotMatch(calls[2].text,/на завтра/);
   assert.equal(await post(c),'unchanged');
   assert.equal(calls.length,3);
@@ -411,7 +417,7 @@ test('a pre-existing published message counts as a revision and does not repost 
   const old=[[0,60]],revised=[[0,90]];
   await store.put('date:6.2:'+DATE,{
     status:'published',messageId:80,revision:1,
-    fingerprint:scheduleFingerprint(DATE,old),
+    fingerprint:scheduleFingerprint(DATE,old,[]),
     text:formatPlazaSchedule(DATE,old,{today:DATE})
   });
   const object=new Group22Publisher({storage:store},{
@@ -424,14 +430,14 @@ test('a pre-existing published message counts as a revision and does not repost 
   const post=async(periods)=>{
     const res=await object.fetch(new Request('https://state.internal/publish',{
       method:'POST',body:JSON.stringify({
-        date:DATE,periods,text:formatPlazaSchedule(DATE,periods,{today:DATE})
+        date:DATE,periods,line1Periods:[],text:formatPlazaSchedule(DATE,periods,{today:DATE})
       })
     }));
     return (await res.json()).status;
   };
   assert.equal(await post(old),'unchanged');
   assert.equal(await post(revised),'published');
-  assert.match(texts[0],/^🔄 <b>Оновлений графік відключення світла<\/b>/);
+  assert.match(texts[0],/^🔄 <b>Оновлений графік відключень · Покровська, 30Б<\/b>/);
   assert.equal(texts.length,1);
 });
 
@@ -470,7 +476,7 @@ test('private admin /status62 diagnoses tomorrow without posting duplicate Teleg
   assert.equal((await handleTelegramWebhook(msg('/status62'),env,{now:t})).status,200);
   assert.equal(published.length,0);
   assert.equal(botMessages.length,1);
-  assert.match(botMessages[0].text,/Автографік 6\.2/);
+  assert.match(botMessages[0].text,/Автографік 2\.2 і 6\.2/);
   assert.match(botMessages[0].text,/10:30–14:30/);
   assert.match(botMessages[0].text,/21:00–22:00/);
   assert.match(botMessages[0].text,/ще не опубліковано/);
@@ -531,16 +537,16 @@ test('pending recovery matches the attempt and minimum age but accepts updated h
   });
   const published=async(extra={})=>(await (await object.fetch(new Request(
     'https://state.internal/publish',{method:'POST',body:JSON.stringify({
-      date,periods,text:formatPlazaSchedule(date,periods),source:'auto',...extra
+      date,periods,line1Periods:[],text:formatPlazaSchedule(date,periods),source:'auto',...extra
     })}))).json());
   const old=new Date(Date.now()-180000).toISOString();
-  await store.put(key,{pending:{fingerprint:scheduleFingerprint(date,periods),startedAt:old}});
+  await store.put(key,{pending:{fingerprint:scheduleFingerprint(date,periods,[]),startedAt:old}});
   assert.equal((await published()).status,'pending');
   assert.equal((await published({recovery:{confirmedMissing:true,pendingSince:'wrong'}})).status,'recovery-refused');
   const recent=new Date().toISOString();
-  await store.put(key,{pending:{fingerprint:scheduleFingerprint(date,periods),startedAt:recent}});
+  await store.put(key,{pending:{fingerprint:scheduleFingerprint(date,periods,[]),startedAt:recent}});
   assert.equal((await published({recovery:{confirmedMissing:true,pendingSince:recent}})).status,'recovery-refused');
-  await store.put(key,{pending:{fingerprint:scheduleFingerprint(date,periods),startedAt:old}});
+  await store.put(key,{pending:{fingerprint:scheduleFingerprint(date,periods,[]),startedAt:old}});
   assert.equal(sends,0);
   const revised=[[630,900]];
   const a=await published({periods:revised,recovery:{confirmedMissing:true,pendingSince:old}});
@@ -556,7 +562,7 @@ test('changed 24 October hours supersede an old pending attempt exactly once acr
   const date='2026-10-24',store=storage(),key='date:6.2:'+date;
   const older=[[900,1140]],current=[[900,1110]];
   await store.put(key,{pending:{
-    fingerprint:scheduleFingerprint(date,older),
+    fingerprint:scheduleFingerprint(date,older,[]),
     startedAt:new Date(Date.now()-180000).toISOString()
   }});
   const calls=[];
@@ -567,15 +573,15 @@ test('changed 24 October hours supersede an old pending attempt exactly once acr
     }
   });
   const publish=()=>object.fetch(new Request('https://state.internal/publish',{
-    method:'POST',body:JSON.stringify({date,periods:current,text:formatPlazaSchedule(date,current),source:'auto'})
+    method:'POST',body:JSON.stringify({date,periods:current,line1Periods:[],text:formatPlazaSchedule(date,current),source:'auto'})
   }));
   const results=await Promise.all([publish(),publish(),publish()]);
   assert.deepEqual(await Promise.all(results.map(async r=>(await r.json()).status)),
     ['published','unchanged','unchanged']);
   assert.equal(calls.length,1);
-  assert.match(calls[0].text,/15:00 до 18:30/);
+  assert.match(calls[0].text,/15:00–18:30/);
   assert.equal(store.data.get(key).pending,undefined);
-  assert.equal(store.data.get(key).fingerprint,scheduleFingerprint(date,current));
+  assert.equal(store.data.get(key).fingerprint,scheduleFingerprint(date,current,[]));
 });
 
 test('unchanged uncertain delivery and a recent changed attempt still cannot be retried automatically',async()=>{
@@ -586,12 +592,12 @@ test('unchanged uncertain delivery and a recent changed attempt still cannot be 
     TEST_FETCH:async()=>{assert.fail('must not send an uncertain duplicate');}
   });
   const publish=periods=>object.fetch(new Request('https://state.internal/publish',{
-    method:'POST',body:JSON.stringify({date,periods,text:formatPlazaSchedule(date,periods),source:'auto'})
+    method:'POST',body:JSON.stringify({date,periods,line1Periods:[],text:formatPlazaSchedule(date,periods),source:'auto'})
   }));
-  await store.put(key,{pending:{fingerprint:scheduleFingerprint(date,older),
+  await store.put(key,{pending:{fingerprint:scheduleFingerprint(date,older,[]),
     startedAt:new Date(Date.now()-180000).toISOString()}});
   assert.equal((await (await publish(older)).json()).status,'pending');
-  await store.put(key,{pending:{fingerprint:scheduleFingerprint(date,older),
+  await store.put(key,{pending:{fingerprint:scheduleFingerprint(date,older,[]),
     startedAt:new Date().toISOString()}});
   assert.equal((await (await publish(current)).json()).status,'pending');
 });
@@ -599,7 +605,7 @@ test('unchanged uncertain delivery and a recent changed attempt still cannot be 
 test('definite rejection of a superseding version clears the obsolete pending marker for later retry',async()=>{
   const date='2026-10-24',store=storage(),key='date:6.2:'+date;
   const periods=[[900,1110]];
-  await store.put(key,{pending:{fingerprint:scheduleFingerprint(date,[[900,1140]]),
+  await store.put(key,{pending:{fingerprint:scheduleFingerprint(date,[[900,1140]],[]),
     startedAt:new Date(Date.now()-180000).toISOString()}});
   let calls=0;
   const object=new Group22Publisher({storage:store},{
@@ -608,7 +614,7 @@ test('definite rejection of a superseding version clears the obsolete pending ma
       :reply({ok:true,result:{message_id:2401}})
   });
   const publish=()=>object.fetch(new Request('https://state.internal/publish',{
-    method:'POST',body:JSON.stringify({date,periods,text:formatPlazaSchedule(date,periods),source:'auto'})
+    method:'POST',body:JSON.stringify({date,periods,line1Periods:[],text:formatPlazaSchedule(date,periods),source:'auto'})
   }));
   assert.equal((await (await publish()).json()).status,'error');
   assert.equal(store.data.has(key),false);
@@ -624,7 +630,7 @@ test('only signed Plaza owner can recover missing 22 October timetable after con
   };
   const store=storage(),startedAt=new Date(Date.now()-180000).toISOString();
   await store.put('date:6.2:'+date,{pending:{
-    fingerprint:scheduleFingerprint(date,[[630,900],[1260,1320]]),startedAt
+    fingerprint:scheduleFingerprint(date,[[630,900],[1260,1320]],[]),startedAt
   }});
   const calls=[];
   const publisher=new Group22Publisher({storage:store},{
@@ -664,8 +670,8 @@ test('only signed Plaza owner can recover missing 22 October timetable after con
   assert.equal((await handleTelegramWebhook(msg(100,'/recover62 '+date+' CONFIRM'),env,{now})).status,200);
   const channelPosts=calls.filter(x=>x.chat_id==='@plazakvartal_svitlo');
   assert.equal(channelPosts.length,1);
-  assert.match(channelPosts[0].text,/10:30 до 14:30/);
-  assert.match(channelPosts[0].text,/21:00 до 22:00/);
+  assert.match(channelPosts[0].text,/10:30–14:30/);
+  assert.match(channelPosts[0].text,/21:00–22:00/);
   assert.equal(store.data.get('date:6.2:'+date).status,'published');
   assert.equal((await handleTelegramWebhook(msg(100,'/recover62 '+date+' CONFIRM'),env,{now})).status,200);
   assert.equal(calls.filter(x=>x.chat_id==='@plazakvartal_svitlo').length,1,

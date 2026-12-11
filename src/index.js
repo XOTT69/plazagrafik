@@ -1,6 +1,6 @@
 import {
   SOURCE_URL,choosePosts,validatedPeriods,formatPlazaSchedule,kyivDate,nextDate,
-  scheduleFingerprint,scheduleFingerprintFromText
+  scheduleFingerprint,scheduleFingerprintFromText,scheduleFromFingerprint
 } from './schedule22.js';
 import {parseForwardedPlazaSchedule} from './manual-forward.js';
 import {personalAction,normalizedProfile} from './personal-bot.js';
@@ -145,23 +145,21 @@ export class Group22Publisher {
     const task=async()=>{
       let payload;
       try {payload=await request.json();} catch{return Response.json({status:'invalid'}, {status:400});}
-      const periods=validatedPeriods(payload?.periods);
-      if(!DAY.test(payload?.date||'')||
-        periods===null ||
-        typeof payload.text!=='string'||!payload.text||
-        payload.text.length>POST_MAX_LENGTH ||
-        !payload.text.includes('Підгрупа 6.2 відключення:')) {
+      let periods=validatedPeriods(payload?.periods);
+      const source=payload?.source==='manual'?'manual':'auto';
+      const confirmedLine1=validatedPeriods(payload?.line1Periods);
+      if(!DAY.test(payload?.date||'')||periods===null||
+        (source==='auto'&&confirmedLine1===null)) {
         return Response.json({status:'invalid'}, {status:400});
       }
-      const source=payload.source==='manual'?'manual':'auto';
-      // Separate from archived 2.2 deliveries, including pending sends.
       const key='date:6.2:'+payload.date;
-      const fingerprint=scheduleFingerprint(payload.date,periods);
       const previous=await this.ctx.storage.get(key);
-      // Timetable versions, NOT text changes, control the notification.
-      // This also handles state left by the old edit-in-place publisher.
       const knownFingerprint=previous?.fingerprint ||
         scheduleFingerprintFromText(payload.date,previous?.text);
+      const known=scheduleFromFingerprint(knownFingerprint);
+      const line1Periods=source==='manual'?known?.line1Periods??null:confirmedLine1;
+      const autoFingerprint=source==='auto'?scheduleFingerprint(payload.date,periods):null;
+      let manualHold=source==='manual'?{autoFingerprint:previous?.lastAutoFingerprint??null}:null;
       // Only the signed owner command can acknowledge a missing Telegram post.
       // Match the exact pending attempt before one owner-confirmed retry.
       // The confirmed source may now contain newer hours than that attempt.
@@ -179,6 +177,17 @@ export class Group22Publisher {
             reason:'Pending attempt changed or is too recent'});
         }
       }
+      // A change to line 1 can be published while an older automatic
+      // line 2 snapshot is still catching up with an owner forward.
+      if(source==='auto'&&previous?.manualHold&&known&&!recovering) {
+        const baseline=previous.manualHold.autoFingerprint;
+        const matchesManual=autoFingerprint===scheduleFingerprint(payload.date,known.periods);
+        if(!matchesManual&&(baseline===null||baseline===autoFingerprint)) {
+          periods=known.periods;
+          manualHold={autoFingerprint:baseline??autoFingerprint};
+        }
+      }
+      const fingerprint=scheduleFingerprint(payload.date,periods,line1Periods);
       const pending=previous?.pending;
       const pendingStartedMs=Date.parse(pending?.startedAt||'');
       // An uncertain delivery blocks retries of THAT timetable, not every
@@ -192,40 +201,26 @@ export class Group22Publisher {
         if(!supersedingPending)
           return Response.json({status:'pending',reason:'delivery outcome unknown'});
       }
-      // When a manual forward outruns the cached public DTEK snapshot,
-      // do not bounce between newer manual and older auto data every 5 min.
-      // Allow auto publishing once its snapshot has actually changed from
-      // the one observed when manual fallback was used.
-      if(source==='auto' && previous?.manualHold && !recovering) {
-        const baseline=previous.manualHold.autoFingerprint;
-        if(knownFingerprint===fingerprint && previous.messageId) {
+      if(knownFingerprint===fingerprint&&previous?.messageId) {
+        const autoStateChanged=source==='auto'&&(previous.lastAutoFingerprint!==autoFingerprint||
+          JSON.stringify(previous.manualHold)!==JSON.stringify(manualHold));
+        if(recovering||autoStateChanged) {
           await this.ctx.storage.put(key,{
-            ...previous,lastAutoFingerprint:fingerprint,manualHold:null
+            ...previous,fingerprint,
+            ...(recovering?{pending:null,status:'published'}:{}),
+            ...(source==='auto'?{lastAutoFingerprint:autoFingerprint,manualHold}:{})
           });
-          return Response.json({status:'unchanged',messageId:previous.messageId});
         }
-        if(baseline===null || fingerprint===baseline) {
-          await this.ctx.storage.put(key,{
-            ...previous,lastAutoFingerprint:fingerprint,
-            manualHold:{autoFingerprint:baseline ?? fingerprint}
-          });
-          return Response.json({status:'awaiting-source-sync'});
-        }
+        return Response.json({status:source==='auto'&&manualHold?'awaiting-source-sync':'unchanged',
+          messageId:previous.messageId});
       }
-      if(knownFingerprint===fingerprint && previous?.messageId) {
-        // Migrate an older per-day record without a canonical fingerprint.
-        if(!previous.fingerprint || recovering)await this.ctx.storage.put(key,{
-          ...previous,fingerprint,
-          ...(recovering?{pending:null,status:'published'}:{}),
-          ...(source==='auto'?{lastAutoFingerprint:fingerprint}:{})
-        });
-        return Response.json({status:'unchanged',messageId:previous.messageId});
-      }
-      // Render only after deduplication: prior successful publication decides
-      // whether this is a new or updated schedule, and current Kyiv date
-      // decides whether it is for tomorrow. Neither changes the fingerprint.
+      const line1Changed=known&&JSON.stringify(line1Periods)!==JSON.stringify(known.line1Periods);
+      const line2Changed=known&&JSON.stringify(periods)!==JSON.stringify(known.periods);
+      let changed=null;
+      if(known&&known.line1Periods!==null&&line1Changed!==line2Changed)
+        changed=line1Changed?'line1':'line2';
       const postText=formatPlazaSchedule(payload.date,periods,{
-        today:kyivDate(this.clock()),updated:Boolean(previous?.messageId)
+        today:kyivDate(this.clock()),updated:Boolean(previous?.messageId),line1Periods,changed
       });
       if(postText.length>POST_MAX_LENGTH)
         return Response.json({status:'invalid'}, {status:400});
@@ -263,12 +258,8 @@ export class Group22Publisher {
       await this.ctx.storage.put(key,{
         fingerprint,
         text:postText,
-        ...(source==='auto'?{
-          lastAutoFingerprint:fingerprint,manualHold:null
-        }:{
-          lastAutoFingerprint:previous?.lastAutoFingerprint??null,
-          manualHold:{autoFingerprint:previous?.lastAutoFingerprint??null}
-        }),
+        lastAutoFingerprint:source==='auto'?autoFingerprint:previous?.lastAutoFingerprint??null,
+        manualHold,
         messageId:sent.message_id,
         status:'published',
         revision,
@@ -473,7 +464,7 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
       if(!response.ok)throw Error('GitHub HTTP '+response.status);
       posts=choosePosts(await response.json(),now);
     }catch(e){feedError=String(e?.message||e)}
-    const rows=['🩺 <b>Автографік 6.2 — Плаза</b>',''];
+    const rows=['🩺 <b>Автографік 2.2 і 6.2 — Плаза</b>',''];
     rows.push('📡 Джерело ДТЕК: '+(feedError?'❌ '+feedError:'✅ доступне'));
     rows.push('📍 Куди надсилаємо: <code>'+
       String(env.CHANNEL_ID||'не налаштовано').replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</code>');
@@ -488,13 +479,13 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
       if(state.status==='pending')blockedDates.push(day);
       rows.push('');
       rows.push((day===nowDate?'📆 Сьогодні: ':'🌅 Завтра: ')+day);
-      rows.push('Графік 6.2: '+(post?
-        '✅ '+post.periods.map(([a,b])=>
-          String(Math.floor(a/60)).padStart(2,'0')+':'+
-          String(a%60).padStart(2,'0')+'–'+
-          String(Math.floor(b/60)).padStart(2,'0')+':'+
-          String(b%60).padStart(2,'0')).join(', ') || '✅ Без відключень':
-        '⏳ немає підтверджених даних'));
+      const statusLabel=periods=>periods===null?'⏳ немає підтверджених даних':
+        periods.length?'✅ '+periods.map(([a,b])=>{
+          const time=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+          return time(a)+'–'+time(b);
+        }).join(', '):'✅ Без відключень';
+      rows.push('Графік 2.2: '+statusLabel(post?.line1Periods??null));
+      rows.push('Графік 6.2: '+statusLabel(post?.periods??null));
       rows.push('Публікація: '+({
         pending:'⚠️ Невідомий результат відправки, автоматичний повтор заблоковано',
         'awaiting-source-sync':'⏳ Очікування синхронізації після ручного графіка',
@@ -624,7 +615,7 @@ export async function handleTelegramWebhook(request,env,{now=new Date(),scope='p
       published:'✅ Опубліковано',pending:'⚠️ Невизначена відправка',
       'not-published':'⏳ Ще не опубліковано'
     };
-    const lines=['🩺 <b>Автопублікація ДТЕК — підгрупа 6.2</b>',''];
+    const lines=['🩺 <b>Автопублікація ДТЕК — групи 2.2 і 6.2</b>',''];
     if(info.lastCron?.checkedAt) {
       const dt=new Date(info.lastCron.checkedAt);
       const local=Number.isNaN(dt.getTime())?'невідомо':
