@@ -37,8 +37,8 @@ test('formats Telegram-compatible two-line schedule and emergency caveat',()=>{
   const text=formatPlazaSchedule(DATE,[[0,60],[900,1140]],{
     today:DATE,line1Periods:[[180,210]],emergency:feed().emergency.status
   });
-  assert.match(text,/Лінія 1 · група 2\.2<\/b>\n❌ 03:00–03:30\n⚫ <b>Без світла: 30 хв/);
-  assert.match(text,/Лінія 2 · група 6\.2<\/b>\n❌ 00:00–01:00\n❌ 15:00–19:00\n⚫ <b>Без світла: 5 год/);
+  assert.match(text,/Лінія 1 · група 2\.2<\/b>\n❌ 03:00–03:30 \(0\.5 год\)\n⚫ <b>Без світла: 30 хв/);
+  assert.match(text,/Лінія 2 · група 6\.2<\/b>\n❌ 00:00–01:00 \(1\.0 год\)\n❌ 15:00–19:00 \(4\.0 год\)\n⚫ <b>Без світла: 5 год/);
   assert.match(text,/Під час екстрених відключень/);
   assert.doesNotMatch(text,/Бучанський район/);
   assert.doesNotMatch(text,/Підгрупа 1\.2/);
@@ -676,4 +676,37 @@ test('only signed Plaza owner can recover missing 22 October timetable after con
   assert.equal((await handleTelegramWebhook(msg(100,'/recover62 '+date+' CONFIRM'),env,{now})).status,200);
   assert.equal(calls.filter(x=>x.chat_id==='@plazakvartal_svitlo').length,1,
     'double confirmation cannot resend');
+});
+
+test('adds durations to both lines by editing the existing post once',async()=>{
+  const store=storage();
+  const line1Periods=[[0,30],[1140,1440]],periods=[[360,540],[840,1170]];
+  const text=formatPlazaSchedule(DATE,periods,{
+    today:'2026-10-16',line1Periods,updated:true,changed:'line2'
+  }).replace(/ \(\d+\.\d год\)$/gmu,'');
+  const key='date:6.2:'+DATE;
+  await store.put(key,{messageId:1607,revision:2,text,
+    fingerprint:scheduleFingerprint(DATE,periods,line1Periods)});
+  const calls=[];
+  const object=new Group22Publisher({storage:store},{
+    BOT_TOKEN:'fake',CHANNEL_ID:'-100123',TEST_FETCH:async(url,options)=>{
+      assert.match(String(url),/\/editMessageText$/);
+      calls.push(JSON.parse(options.body));
+      return reply({ok:true,result:{message_id:1607}});
+    }
+  });
+  const publish=()=>object.fetch(new Request('https://state.internal/publish',{
+    method:'POST',body:JSON.stringify({date:DATE,periods,line1Periods})
+  })).then(r=>r.json());
+  assert.equal((await publish()).messageId,1607);
+  assert.equal((await publish()).status,'unchanged');
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].message_id,1607);
+  assert.match(calls[0].text,/на завтра/);
+  assert.match(calls[0].text,/Змінилася лінія 2/);
+  assert.match(calls[0].text,/00:00–00:30 \(0\.5 год\)/);
+  assert.match(calls[0].text,/19:00–24:00 \(5\.0 год\)/);
+  assert.match(calls[0].text,/06:00–09:00 \(3\.0 год\)/);
+  assert.match(calls[0].text,/14:00–19:30 \(5\.5 год\)/);
+  assert.equal(store.data.get(key).revision,2);
 });
