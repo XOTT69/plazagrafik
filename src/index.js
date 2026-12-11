@@ -693,6 +693,10 @@ export default {
   // private admin chat, never a channel_post or a public group message.
   async fetch(request,env) {
     const pathname=new URL(request.url).pathname;
+    if(env.PREVIEW_MODE==='on') {
+      if(request.method==='GET'&&pathname==='/')return new Response('Plaza line 2 preview (6.2)');
+      return new Response('Preview is read-only',{status:404});
+    }
     if(pathname==='/setup' && request.method==='GET')
       return renderBrowserSetupPage();
     if(pathname==='/setup-dtek' && request.method==='GET')
@@ -746,6 +750,7 @@ export default {
     }
   },
   async scheduled(_event,env,ctx) {
+    if(env.PREVIEW_MODE==='on')return;
     ctx.waitUntil(checkDtekAndPublish(env).then(results=>{
       console.log('Confirmed DTEK 6.2 cron:',JSON.stringify(results));
     }).catch(error=>console.error('Group 6.2 cron failed:',error.message)));
