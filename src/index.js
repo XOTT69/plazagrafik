@@ -1,6 +1,6 @@
 import {
   SOURCE_URL,choosePosts,validatedPeriods,formatPlazaSchedule,kyivDate,nextDate,
-  scheduleFingerprint,scheduleFingerprintFromText,scheduleFromFingerprint
+  scheduleFingerprint,scheduleFingerprintFromText,scheduleFromFingerprint,addPlazaIntervalDurations
 } from './schedule22.js';
 import {parseForwardedPlazaSchedule} from './manual-forward.js';
 import {personalAction,normalizedProfile} from './personal-bot.js';
@@ -37,7 +37,7 @@ async function telegramCall(env,method,data,fetchFn=fetch) {
 /**
  * SQLite-backed Durable Object (Cloudflare Workers Free compatible).
  * Stores the most recently announced confirmed timetable per calendar date.
- * A new confirmed timetable sends a new unpinned message, never edits a post.
+ * A new confirmed timetable sends a new unpinned message.
  * Repeated cron runs or status/formatting-only changes produce no duplicates.
  *
  * Owner-forwarded 6.2 timetables can use the same dedup state as cron.
@@ -204,9 +204,21 @@ export class Group22Publisher {
       if(knownFingerprint===fingerprint&&previous?.messageId) {
         const autoStateChanged=source==='auto'&&(previous.lastAutoFingerprint!==autoFingerprint||
           JSON.stringify(previous.manualHold)!==JSON.stringify(manualHold));
-        if(recovering||autoStateChanged) {
+        const fixedText=typeof previous.text==='string'?addPlazaIntervalDurations(previous.text):null;
+        const durationEdit=fixedText!==null&&fixedText!==previous.text;
+        if(durationEdit) {
+          try {
+            await telegramCall(this.env,'editMessageText',{
+              message_id:previous.messageId,text:fixedText
+            },this.env.TEST_FETCH||fetch);
+          }catch(error){
+            if(error.status!==400||!error.message.includes('message is not modified'))throw error;
+          }
+        }
+        if(recovering||autoStateChanged||durationEdit) {
           await this.ctx.storage.put(key,{
             ...previous,fingerprint,
+            ...(durationEdit?{text:fixedText}:{}),
             ...(recovering?{pending:null,status:'published'}:{}),
             ...(source==='auto'?{lastAutoFingerprint:autoFingerprint,manualHold}:{})
           });

@@ -70,11 +70,22 @@ function outageDuration(minutes) {
   return [hours?hours+' год':'',remainder?remainder+' хв':''].filter(Boolean).join(' ')||'0 хв';
 }
 
+function intervalLine(start,end) {
+  return `❌ ${hhmm(start)}–${hhmm(end)} (${((end-start)/60).toFixed(1)} год)`;
+}
+
+// Add durations to the last combined post without changing its original
+// heading, date, or line-change notice.
+export function addPlazaIntervalDurations(text) {
+  return text.replace(/^❌ (\d{2}):(\d{2})–(\d{2}):(\d{2})$/gmu,
+    (_,sh,sm,eh,em)=>intervalLine(Number(sh)*60+Number(sm),Number(eh)*60+Number(em)));
+}
+
 function lineBlock(label,periods) {
   const lines=['<b>'+label+'</b>'];
   if(periods===null)return [...lines,'⏳ Підтверджений графік ще очікується.'];
   if(!periods.length)lines.push('✅ За графіком відключень немає.');
-  for(const [start,end] of periods)lines.push('❌ '+hhmm(start)+'–'+hhmm(end));
+  for(const [start,end] of periods)lines.push(intervalLine(start,end));
   const total=periods.reduce((minutes,[start,end])=>minutes+end-start,0);
   return [...lines,'⚫ <b>Без світла: '+outageDuration(total)+'</b>'];
 }
