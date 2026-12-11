@@ -1,4 +1,4 @@
-name: Verify Cloudflare group 2.2 bot
+name: Verify Cloudflare group 6.2 bot
 
 on:
   pull_request:

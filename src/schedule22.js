@@ -45,12 +45,13 @@ export function humanDate(date) {
   return WEEKDAYS[weekday]+', '+String(d).padStart(2,'0')+'.'+
     String(m).padStart(2,'0')+'.'+y;
 }
-export function confirmed22(state,date) {
+export function confirmedPlazaPeriods(state,date) {
   const daily=state?.confirmedSchedules?.[date];
   // The source only persists complete confirmed 12-group "fact" days.
-  // Require the whole day to be present, not just a scraped 2.2 guess.
-  if(!daily || Object.keys(daily).length!==12) return null;
-  return validatedPeriods(daily['2.2']);
+  // Require the whole day to be present, not just a scraped 6.2 guess.
+  if(!daily || Object.keys(daily).length!==12 ||
+    !Array.from({length:6},(_,i)=>i+1).every(n=>Object.hasOwn(daily,n+'.1')&&Object.hasOwn(daily,n+'.2'))) return null;
+  return validatedPeriods(daily['6.2']);
 }
 export function emergencyWarning(status) {
   if(!status?.active) return '';
@@ -64,7 +65,7 @@ export function emergencyWarning(status) {
       'Погодинний графік на зазначених територіях не діє.':
       'Можливі відключення поза графіком.');
 }
-export function format22(date,periods,{today,updated=false,emergency=null}={}) {
+export function formatPlazaSchedule(date,periods,{today,updated=false,emergency=null}={}) {
   // A relative heading describes when the message was originally published.
   // The explicit calendar date stays visible; the fingerprint is based only
   // on date and intervals, so midnight never creates another announcement.
@@ -76,7 +77,8 @@ export function format22(date,periods,{today,updated=false,emergency=null}={}) {
     icon+' <b>'+heading+'</b>',
     '📆 <b>'+safe(humanDate(date))+'</b>',
     '',
-    '💡<b>Підгрупа 2.2 відключення:</b>'
+    '📍 Лінія 2 · Покровська, 30Б',
+    '💡<b>Підгрупа 6.2 відключення:</b>'
   ];
   if(!periods.length) lines.push('✅ За графіком відключень немає.');
   else {
@@ -96,9 +98,9 @@ export function format22(date,periods,{today,updated=false,emergency=null}={}) {
 export function choosePosts(state,now=new Date()) {
   const today=kyivDate(now);
   return [today,nextDate(today)].flatMap(date=>{
-    const periods=confirmed22(state,date);
+    const periods=confirmedPlazaPeriods(state,date);
     if(!periods) return [];
-    return [{date,periods,text:format22(date,periods,{today})}];
+    return [{date,periods,text:formatPlazaSchedule(date,periods,{today})}];
   });
 }
 

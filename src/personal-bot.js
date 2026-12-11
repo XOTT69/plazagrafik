@@ -16,12 +16,12 @@ export function keyboard(scope='plaza',selecting=false) {
 }
 
 export function defaultProfile(scope) {
-  return {group:'2.2',quiet:true,lead:30,createdAt:null,scope};
+  return {group:scope==='plaza'?'6.2':'2.2',quiet:true,lead:30,createdAt:null,scope};
 }
 export function normalizedProfile(source,scope) {
   const input=source && typeof source==='object'&&!Array.isArray(source)?source:{};
   return {
-    group:scope==='plaza'?'2.2':SUBGROUPS.includes(input.group)?input.group:'2.2',
+    group:scope==='plaza'?'6.2':SUBGROUPS.includes(input.group)?input.group:'2.2',
     quiet:input.quiet!==false,lead:[10,30,60].includes(input.lead)?input.lead:30,
     createdAt:typeof input.createdAt==='string'?input.createdAt:null,scope
   };
@@ -57,7 +57,7 @@ export function confirmedPersonalPeriods(state,date,group) {
   return validatedPeriods(daily[group]);
 }
 function scheduleFor(state,date,group,scope,override) {
-  if(scope==='plaza' && group==='2.2' && override?.date===date &&
+  if(scope==='plaza' && group==='6.2' && override?.date===date &&
      validatedPeriods(override.periods)!==null)
     return override.periods;
   return confirmedPersonalPeriods(state,date,group);
@@ -85,7 +85,7 @@ function out(date,today,group,periods) {
     '\n\nℹ️ Це плановий графік, а не фактична наявність електроенергії.';
 }
 function intro(scope,group) {
-  const welcome=scope==='plaza'?'🏘 <b>Плаза · підгрупа 2.2</b>':'💡 <b>Мій ДТЕК · підгрупа '+group+'</b>';
+  const welcome=scope==='plaza'?'🏘 <b>Плаза · лінія 2 · підгрупа 6.2</b>':'💡 <b>Мій ДТЕК · підгрупа '+group+'</b>';
   return welcome+'\n\nВибери потрібний розділ кнопками нижче. '+
     'Графіки підтверджені ДТЕК, а не відображають фактичний стан мережі.';
 }

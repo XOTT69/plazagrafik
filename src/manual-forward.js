@@ -1,7 +1,7 @@
-import {format22,kyivDate,nextDate,validatedPeriods} from './schedule22.js';
+import {formatPlazaSchedule,kyivDate,nextDate,validatedPeriods} from './schedule22.js';
 
 // Manual fallback accepts ONLY a private, owner-forwarded text schedule
-// with an explicit calendar date and a heading for subgroup 2.2.
+// with an explicit calendar date and a heading for subgroup 6.2.
 // Ordinary posts in the public channel are never reposted.
 const DATE_PATTERN=/\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b/u;
 const INTERVAL_PATTERN=/(?:з\s*)?([01]?\d|2[0-3]):([0-5]\d)\s*(?:до|[-–—])\s*([01]?\d|2[0-4]):([0-5]\d)/iu;
@@ -22,14 +22,14 @@ function parseDate(text) {
   return iso===sanity?iso:null;
 }
 
-export function parseForwardedGroup22(text,now=new Date()) {
+export function parseForwardedPlazaSchedule(text,now=new Date()) {
   if(typeof text!=='string'||text.length>12000)return null;
   const date=parseDate(text);
   const today=kyivDate(now);
   // Old or far-future forwarded schedules must never overwrite current news.
   if(!date||![today,nextDate(today)].includes(date))return null;
   const lines=text.split(/\r?\n/u);
-  const start=lines.findIndex(line=>groupHeading(line)==='2.2');
+  const start=lines.findIndex(line=>groupHeading(line)==='6.2');
   if(start<0)return null;
   const periods=[];
   let noOutages=false;
@@ -51,7 +51,7 @@ export function parseForwardedGroup22(text,now=new Date()) {
   return {
     date,
     periods:confirmed,
-    text:format22(date,confirmed,{today}),
+    text:formatPlazaSchedule(date,confirmed,{today}),
     source:'manual'
   };
 }
